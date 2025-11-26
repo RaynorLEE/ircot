@@ -11,3 +11,4 @@ official_evaluation/
 .llm_server_address.jsonnet
 .history
 .temp
+OPENAI_API_KEY
