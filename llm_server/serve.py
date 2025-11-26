@@ -1,7 +1,7 @@
 import os
 import time
 from functools import lru_cache
-
+import openai
 from fastapi import FastAPI
 
 if "TRANSFORMERS_CACHE" not in os.environ:
@@ -45,10 +45,15 @@ def get_model_and_tokenizer():
         "flan-t5-large-bf16",
         "flan-t5-xl-bf16",
         "flan-t5-xxl-bf16",
+        "gpt-4o",
     ]
     assert model_shortname in valid_model_shortnames, f"Model name {model_shortname} not in {valid_model_shortnames}"
 
-    if model_shortname == "gpt-j-6B":
+    if model_shortname == "gpt-4o":
+        openai.api_key = os.environ["OPENAI_API_KEY"]
+        model, tokenizer = "gpt-4o", None
+
+    elif model_shortname == "gpt-j-6B":
 
         model_name = "EleutherAI/gpt-j-6B"
         model = AutoModelForCausalLM.from_pretrained(
@@ -171,43 +176,56 @@ async def generate(
 
     model_shortname = os.environ["MODEL_NAME"]
 
-    model, tokenizer = get_model_and_tokenizer()
-    inputs = tokenizer.encode(prompt, return_tensors="pt", max_length=max_input).cuda()
+    if model_shortname == "gpt-4o":
+        client = openai.OpenAI()
+        response = client.chat.completions.create(
+            model="gpt-4o",
+            messages=[{"role": "user", "content": prompt}],
+            max_tokens=max_length,
+            temperature=temperature,
+            top_p=top_p,
+            n=num_return_sequences,
+        )
+        generated_texts = [choice.message.content for choice in response.choices]
+        generated_num_tokens = [len(text.split()) for text in generated_texts]
+    else:
+        model, tokenizer = get_model_and_tokenizer()
+        inputs = tokenizer.encode(prompt, return_t_ensors="pt", max_length=max_input).cuda()
 
-    stopping_criteria_list = StoppingCriteriaList()
-    if eos_text:
-        stopping_criteria = EOSReachedCriteria(tokenizer=tokenizer, eos_text=eos_text)
-        stopping_criteria_list = StoppingCriteriaList([stopping_criteria])
+        stopping_criteria_list = StoppingCriteriaList()
+        if eos_text:
+            stopping_criteria = EOSReachedCriteria(tokenizer=tokenizer, eos_text=eos_text)
+            stopping_criteria_list = StoppingCriteriaList([stopping_criteria])
 
-    # T0pp, ul2 and flan are the only encoder-decoder model, and so don't have prompt part in its generation.
-    is_encoder_decoder = model_shortname in ["T0pp", "ul2"] or model_shortname.startswith("flan-t5")
-    # max_length_ = max_length if is_encoder_decoder else inputs.shape[1]+max_length
-    generated_output = model.generate(
-        inputs,
-        # max_length=max_length_,
-        max_new_tokens=max_length,
-        min_length=min_length,
-        do_sample=do_sample,
-        temperature=temperature,
-        top_k=top_k,
-        top_p=top_p,
-        num_return_sequences=num_return_sequences,
-        return_dict_in_generate=True,
-        repetition_penalty=repetition_penalty,
-        length_penalty=length_penalty,
-        stopping_criteria=stopping_criteria_list,
-        output_scores=False,  # make it configurable later. It turns in generated_output["scores"]
-    )
-    generated_ids = generated_output["sequences"]
-    generated_texts = tokenizer.batch_decode(generated_ids, skip_special_tokens=True)
+        # T0pp, ul2 and flan are the only encoder-decoder model, and so don't have prompt part in its generation.
+        is_encoder_decoder = model_shortname in ["T0pp", "ul2"] or model_shortname.startswith("flan-t5")
+        # max_length_ = max_length if is_encoder_decoder else inputs.shape[1]+max_length
+        generated_output = model.generate(
+            inputs,
+            # max_length=max_length_,
+            max_new_tokens=max_length,
+            min_length=min_length,
+            do_sample=do_sample,
+            temperature=temperature,
+            top_k=top_k,
+            top_p=top_p,
+            num_return_sequences=num_return_sequences,
+            return_dict_in_generate=True,
+            repetition_penalty=repetition_penalty,
+            length_penalty=length_penalty,
+            stopping_criteria=stopping_criteria_list,
+            output_scores=False,  # make it configurable later. It turns in generated_output["scores"]
+        )
+        generated_ids = generated_output["sequences"]
+        generated_texts = tokenizer.batch_decode(generated_ids, skip_special_tokens=True)
 
-    generated_num_tokens = [len(generated_ids_) for generated_ids_ in generated_ids]
-    if not keep_prompt and not is_encoder_decoder:
-        generated_texts = [
-            generated_text[generated_text.index(prompt) + len(prompt) :] for generated_text in generated_texts
-        ]
-    elif keep_prompt and is_encoder_decoder:
-        generated_texts = [prompt + generated_text for generated_text in generated_texts]
+        generated_num_tokens = [len(generated_ids_) for generated_ids_ in generated_ids]
+        if not keep_prompt and not is_encoder_decoder:
+            generated_texts = [
+                generated_text[len(prompt):] for generated_text in generated_texts
+            ]
+        elif keep_prompt and is_encoder_decoder:
+            generated_texts = [prompt + generated_text for generated_text in generated_texts]
 
     end_time = time.time()
     run_time_in_seconds = end_time - start_time
